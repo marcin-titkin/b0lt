@@ -1,0 +1,32 @@
+diff --git a/FEXCore/Source/CMakeLists.txt b/FEXCore/Source/CMakeLists.txt
+index 61385d2..a0f714a 100644
+--- a/FEXCore/Source/CMakeLists.txt
++++ b/FEXCore/Source/CMakeLists.txt
+@@ -67,6 +67,7 @@ set(SRCS
+   Interface/IR/Passes/IRValidation.cpp
+   Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
+   Interface/IR/Passes/RegisterAllocationPass.cpp
++  Interface/IR/Passes/SafeTsoElisionPass.cpp
+   Interface/IR/Passes/x87StackOptimizationPass.cpp
+   Utils/LongJump.cpp
+   Utils/Telemetry.cpp
+diff --git a/FEXCore/Source/Interface/IR/PassManager.cpp b/FEXCore/Source/Interface/IR/PassManager.cpp
+index 5d3bcec..0f84d73 100644
+--- a/FEXCore/Source/Interface/IR/PassManager.cpp
++++ b/FEXCore/Source/Interface/IR/PassManager.cpp
+@@ -11,6 +11,7 @@ $end_info$
+ #include "Interface/IR/PassManager.h"
+ #include "Interface/IR/Passes.h"
+ #include "Interface/IR/Passes/RegisterAllocationPass.h"
++#include "Interface/IR/Passes/SafeTsoElisionPass.h"
+ 
+ #include <FEXCore/Config/Config.h>
+ #include <FEXCore/Utils/LogManager.h>
+@@ -75,6 +76,7 @@ void PassManager::AddDefaultPasses(Context::ContextImpl* ctx) {
+   if (!DisablePasses()) {
+     InsertPass(CreateX87StackOptimizationPass(ctx->HostFeatures, ctx->Config.Is64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit));
+     InsertPass(CreateDeadFlagCalculationEliminination());
++    InsertPass(CreateSafeTsoElisionPass(), "SafeTsoElision");
+   }
+ 
+   InsertPass(IR::CreateRegisterAllocationPass(&ctx->CPUID), "RA");

@@ -12,6 +12,7 @@ import android.view.SurfaceView;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
@@ -19,6 +20,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean useElision = new AtomicBoolean(true);
+    private final CountDownLatch probeDone = new CountDownLatch(1);
     private Thread renderThread;
     private TextView hudView;
     private TextView probeView;
@@ -81,10 +83,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         setContentView(root);
 
         new Thread(() -> {
-            String res = B0ltNative.probeUntrustedApp();
-            probeReport = res;
-            Log.i(TAG, "=== UNTRUSTED_APP PROBE ===\n" + res);
-            runOnUiThread(() -> probeView.setText(res));
+            try {
+                String res = B0ltNative.probeUntrustedApp();
+                probeReport = res;
+                Log.i(TAG, "=== UNTRUSTED_APP PROBE ===\n" + res);
+                runOnUiThread(() -> probeView.setText(res));
+            } finally {
+                probeDone.countDown();
+            }
         }, "b0lt-probe").start();
     }
 
@@ -93,6 +99,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         running.set(true);
         final Surface surface = holder.getSurface();
         renderThread = new Thread(() -> {
+            try {
+                probeDone.await();
+            } catch (InterruptedException ignored) {
+                return;
+            }
             int frame = 0;
             long accUs = 0;
             int samples = 0;

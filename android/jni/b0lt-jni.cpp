@@ -31,6 +31,7 @@ constexpr int32_t kW = 256;
 constexpr int32_t kH = 256;
 constexpr int32_t kWindowFormatRgba8888 = 1;
 alignas(64) uint8_t g_rgb_fb[kW * kH * 3];
+alignas(64) uint8_t g_probe_fb[kW * kH * 3];
 
 inline int64_t sys_openat_flags(const char* path, int64_t flags) {
   register int64_t x0 asm("x0") = -100; // AT_FDCWD
@@ -71,6 +72,89 @@ inline int64_t sys_munmap(void* addr, uint64_t len) {
   return reinterpret_cast<int64_t>(x0);
 }
 
+inline int64_t sys_ioctl(int fd, uint64_t req, void* arg) {
+  register int64_t x0 asm("x0") = fd;
+  register uint64_t x1 asm("x1") = req;
+  register void* x2 asm("x2") = arg;
+  register int64_t x8 asm("x8") = 29;   // __NR_ioctl (AArch64)
+  asm volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
+  return x0;
+}
+
+struct KbaseIoctlVersionCheck {
+  uint16_t major;
+  uint16_t minor;
+};
+
+struct KbaseIoctlSetFlags {
+  uint32_t create_flags;
+};
+
+struct KbaseIoctlGetGpuProps {
+  uint64_t buffer;
+  uint32_t size;
+  uint32_t flags;
+};
+
+constexpr uint64_t kKbaseIoctlVersionCheckCsf = 0xC0048034ull; // _IOWR(0x80, 52, 4)
+constexpr uint64_t kKbaseIoctlVersionCheck    = 0xC0048000ull; // _IOWR(0x80,  0, 4)
+constexpr uint64_t kKbaseIoctlSetFlags        = 0x40048001ull; // _IOW (0x80,  1, 4)
+constexpr uint64_t kKbaseIoctlGetGpuProps     = 0x40108003ull; // _IOW (0x80,  3, 16)
+
+struct DecodedGpuProps {
+  uint64_t product_id = 0;
+  uint64_t major_rev = 0;
+  uint64_t minor_rev = 0;
+  uint64_t raw_gpu_id = 0;
+  uint64_t shader_present = 0;
+  uint32_t num_props = 0;
+};
+
+inline DecodedGpuProps parse_kbase_gpuprops(const uint8_t* buf, uint32_t size) {
+  DecodedGpuProps out{};
+  uint32_t off = 0;
+  while (off + 4 <= size) {
+    uint32_t hdr = static_cast<uint32_t>(buf[off]) |
+                   (static_cast<uint32_t>(buf[off + 1]) << 8) |
+                   (static_cast<uint32_t>(buf[off + 2]) << 16) |
+                   (static_cast<uint32_t>(buf[off + 3]) << 24);
+    off += 4;
+    const uint32_t prop_id = hdr >> 2;
+    const uint32_t val_len = 1u << (hdr & 3u);
+    if (off + val_len > size) break;
+    uint64_t val = 0;
+    for (uint32_t i = 0; i < val_len; ++i) {
+      val |= static_cast<uint64_t>(buf[off + i]) << (i * 8u);
+    }
+    off += val_len;
+    out.num_props++;
+    if (prop_id == 1) out.product_id = val;
+    else if (prop_id == 5) out.minor_rev = val;
+    else if (prop_id == 6) out.major_rev = val;
+    else if (prop_id == 55) out.raw_gpu_id = val;
+    else if (prop_id == 56) out.shader_present = val;
+  }
+  return out;
+}
+
+inline uint32_t popcount64(uint64_t x) {
+  uint32_t c = 0;
+  while (x) { x &= (x - 1); ++c; }
+  return c;
+}
+
+inline const char* errno_name(int64_t err) {
+  switch (err) {
+  case 0:  return "OK";
+  case 1:  return "EPERM";
+  case 13: return "EACCES";
+  case 14: return "EFAULT";
+  case 22: return "EINVAL";
+  case 25: return "ENOTTY";
+  default: return "OTHER";
+  }
+}
+
 struct StrBuf {
   char data[1024];
   int len = 0;
@@ -90,6 +174,16 @@ struct StrBuf {
   void append_i64(int64_t v) {
     if (v < 0) { append("-"); append_u64(static_cast<uint64_t>(-v)); }
     else append_u64(static_cast<uint64_t>(v));
+  }
+  void append_hex(uint64_t v) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    append("0x");
+    char tmp[16];
+    int n = 0;
+    if (v == 0) tmp[n++] = '0';
+    while (v > 0) { tmp[n++] = kHex[v & 0xFu]; v >>= 4; }
+    while (n > 0 && len < 1020) data[len++] = tmp[--n];
+    data[len] = '\0';
   }
 };
 
@@ -162,16 +256,96 @@ Java_dev_b0lt_app_B0ltNative_probeUntrustedApp(JNIEnv* env, jclass) {
   }
   out.append("\n");
 
-  // 3. Direct /dev/mali0 O_RDWR probe (PanVK-kbase viability in untrusted_app)
+  // 3. Direct /dev/mali0 O_RDWR + kbase ioctl version probe in untrusted_app
   const int64_t mali_fd = sys_openat_flags("/dev/mali0", 2 /*O_RDWR*/);
   out.append("/dev/mali0 O_RDWR: ");
   if (mali_fd >= 0) {
+    out.append("OPEN OK\n");
+    KbaseIoctlVersionCheck ver = {0, 0};
+    const int64_t csf_rc = sys_ioctl(static_cast<int>(mali_fd), kKbaseIoctlVersionCheckCsf, &ver);
+    const int64_t csf_err = (csf_rc < 0) ? -csf_rc : 0;
+    out.append("  ioctl VERSION_CHECK_CSF: rc=");
+    out.append_i64(csf_rc);
+    out.append(" errno=");
+    out.append_i64(csf_err);
+    out.append("(");
+    out.append(errno_name(csf_err));
+    out.append(") ver=");
+    out.append_u64(ver.major);
+    out.append(".");
+    out.append_u64(ver.minor);
+
+    if (csf_rc == 0) {
+      KbaseIoctlSetFlags sf = {0};
+      const int64_t sf_rc = sys_ioctl(static_cast<int>(mali_fd), kKbaseIoctlSetFlags, &sf);
+      const int64_t sf_err = (sf_rc < 0) ? -sf_rc : 0;
+      out.append("\n  ioctl SET_FLAGS(0): rc=");
+      out.append_i64(sf_rc);
+      out.append(" errno=");
+      out.append_i64(sf_err);
+      out.append("(");
+      out.append(errno_name(sf_err));
+      out.append(")");
+
+      KbaseIoctlGetGpuProps gp_sz = {0, 0, 0};
+      const int64_t sz_rc = sys_ioctl(static_cast<int>(mali_fd), kKbaseIoctlGetGpuProps, &gp_sz);
+      const int64_t sz_err = (sz_rc < 0) ? -sz_rc : 0;
+      out.append("\n  ioctl GET_GPUPROPS: rc=");
+      out.append_i64(sz_rc);
+      out.append(" errno=");
+      out.append_i64(sz_err);
+      out.append("(");
+      out.append(errno_name(sz_err));
+      out.append(")");
+
+      if (sz_rc > 0 && sz_rc <= 2048) {
+        alignas(8) uint8_t props_buf[2048];
+        KbaseIoctlGetGpuProps gp = {reinterpret_cast<uint64_t>(props_buf), static_cast<uint32_t>(sz_rc), 0};
+        const int64_t rd_rc = sys_ioctl(static_cast<int>(mali_fd), kKbaseIoctlGetGpuProps, &gp);
+        if (rd_rc >= 0) {
+          const DecodedGpuProps dp = parse_kbase_gpuprops(props_buf, static_cast<uint32_t>(sz_rc));
+          out.append(" props=");
+          out.append_u64(dp.num_props);
+          out.append(" prod=");
+          out.append_hex(dp.product_id);
+          out.append(" gpu_id=");
+          out.append_hex(dp.raw_gpu_id);
+          out.append(" rev=r");
+          out.append_u64(dp.major_rev);
+          out.append("p");
+          out.append_u64(dp.minor_rev);
+          out.append(" cores=");
+          out.append_u64(popcount64(dp.shader_present));
+          out.append("(");
+          out.append_hex(dp.shader_present);
+          out.append(")");
+        }
+      }
+    } else if (csf_rc < 0) {
+      KbaseIoctlVersionCheck jm_ver = {0, 0};
+      const int64_t jm_rc = sys_ioctl(static_cast<int>(mali_fd), kKbaseIoctlVersionCheck, &jm_ver);
+      const int64_t jm_err = (jm_rc < 0) ? -jm_rc : 0;
+      out.append("\n  ioctl VERSION_CHECK(fb): rc=");
+      out.append_i64(jm_rc);
+      out.append(" errno=");
+      out.append_i64(jm_err);
+      out.append("(");
+      out.append(errno_name(jm_err));
+      out.append(") ver=");
+      out.append_u64(jm_ver.major);
+      out.append(".");
+      out.append_u64(jm_ver.minor);
+    }
     sys_close(static_cast<int>(mali_fd));
-    out.append("PASS (PanVK-kbase viable)");
   } else {
+    const int64_t open_err = -mali_fd;
     out.append("DENIED (rc=");
     out.append_i64(mali_fd);
-    out.append(")");
+    out.append(" errno=");
+    out.append_i64(open_err);
+    out.append("(");
+    out.append(errno_name(open_err));
+    out.append("))");
   }
   out.append("\n");
 
@@ -187,18 +361,18 @@ Java_dev_b0lt_app_B0ltNative_probeUntrustedApp(JNIEnv* env, jclass) {
   else { out.append("ERR "); out.append_i64(aff_rc); }
   out.append("\n");
 
-  // 5. Quick 100-frame benchmark of real_win_3d.exe inside untrusted_app
+  // 5. Quick 100-frame benchmark of real_win_3d.exe inside untrusted_app (isolated g_probe_fb)
   constexpr uint64_t kFrames = 100;
-  (void)win_render_3d_full_tso(0, 0, kW, g_rgb_fb, kH);
+  (void)win_render_3d_full_tso(0, 0, kW, g_probe_fb, kH);
   uint64_t t0 = now_ns();
   uint64_t c_full = 0;
-  for (uint64_t i = 0; i < kFrames; ++i) c_full = win_render_3d_full_tso(0, 0, kW, g_rgb_fb, kH);
+  for (uint64_t i = 0; i < kFrames; ++i) c_full = win_render_3d_full_tso(0, 0, kW, g_probe_fb, kH);
   const uint64_t dt_full = now_ns() - t0;
 
-  (void)win_render_3d_safe_relaxed_tso(0, 0, kW, g_rgb_fb, kH);
+  (void)win_render_3d_safe_relaxed_tso(0, 0, kW, g_probe_fb, kH);
   t0 = now_ns();
   uint64_t c_safe = 0;
-  for (uint64_t i = 0; i < kFrames; ++i) c_safe = win_render_3d_safe_relaxed_tso(0, 0, kW, g_rgb_fb, kH);
+  for (uint64_t i = 0; i < kFrames; ++i) c_safe = win_render_3d_safe_relaxed_tso(0, 0, kW, g_probe_fb, kH);
   const uint64_t dt_safe = now_ns() - t0;
 
   const uint64_t fps_full = (kFrames * 1000000000ull) / (dt_full > 0 ? dt_full : 1);
