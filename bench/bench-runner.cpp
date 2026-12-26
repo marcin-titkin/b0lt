@@ -115,10 +115,26 @@ uint64_t run_mt_stress(const char* label, uint64_t iters, bool safe_mode) {
 } // namespace
 
 extern "C" void _start() {
-  pin_to_cpu(4); // Pin main thread to Cortex-A715 Performance core (cpu4)
+  const BigLittleTopology topo = detect_big_little_topology();
+  pin_to_cpu(topo.big_cpu);
 
   constexpr uint64_t kPhysicsIters = 50000000ull; // 50M iterations
-  print_str("=== b0lt ARM64 Hardware Benchmark (Dimensity 8300-Ultra, Cortex-A715 cpu4) ===\n");
+  print_str("=== b0lt ARM64 Hardware Benchmark (Auto big.LITTLE Topology) ===\n");
+  print_str("  Detected CPUs: ");
+  print_u64(topo.cpu_count);
+  print_str(" | LITTLE=cpu");
+  print_u64(topo.little_cpu);
+  print_str("(");
+  print_u64(topo.little_khz / 1000ull);
+  print_str("MHz) Big=cpu");
+  print_u64(topo.big_cpu);
+  print_str("(");
+  print_u64(topo.big_khz / 1000ull);
+  print_str("MHz) Prime=cpu");
+  print_u64(topo.prime_cpu);
+  print_str("(");
+  print_u64(topo.prime_khz / 1000ull);
+  print_str("MHz)\n");
   print_str("[1] game_physics_hot_loop (50M iters, 94.1% Safe TSO Elision):\n");
 
   uint64_t c_full = 0, c_unsafe = 0, c_safe = 0;
@@ -167,7 +183,25 @@ extern "C" void _start() {
     print_str("%\n");
   }
 
-  print_str("\n[3] Multi-threaded Producer-Consumer Stress Test (cpu4 -> cpu5, 2M iters):\n");
+  print_str("\n[3] big.LITTLE Affinity Impact on PE32+ Lifted Loop (safe_relaxed_tso, 50M iters):\n");
+  uint64_t c_lit = 0, c_big = 0, c_prm = 0;
+  pin_to_cpu(topo.little_cpu);
+  const uint64_t t_lit = run_physics_bench("Efficiency (LITTLE)", pe_game_loop_safe_relaxed_tso, kPhysicsIters, c_lit);
+  pin_to_cpu(topo.big_cpu);
+  const uint64_t t_big = run_physics_bench("Performance (Big)  ", pe_game_loop_safe_relaxed_tso, kPhysicsIters, c_big);
+  pin_to_cpu(topo.prime_cpu);
+  const uint64_t t_prm = run_physics_bench("Prime              ", pe_game_loop_safe_relaxed_tso, kPhysicsIters, c_prm);
+  if (t_lit > t_prm && t_prm > 0) {
+    const uint64_t sp = (t_lit * 100ull) / t_prm;
+    print_str("  => Affinity Gain (Prime vs LITTLE): ");
+    print_u64(sp / 100ull);
+    print_str(".");
+    print_u64(sp % 100ull);
+    print_str("x\n");
+  }
+  pin_to_cpu(topo.big_cpu);
+
+  print_str("\n[4] Multi-threaded Producer-Consumer Stress Test (Big -> Big+1, 2M iters):\n");
   const uint64_t v_safe = run_mt_stress("safe_relaxed_tso", 2000000ull, true);
   (void)run_mt_stress("unsafe_no_tso   ", 2000000ull, false);
 

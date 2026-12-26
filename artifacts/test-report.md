@@ -69,3 +69,24 @@ Benchmark porównuje dokładny kod wygenerowany przez `b0lt-aot` dla `game_physi
 | `unsafe_no_tso` (`ldr`/`str`) | **125,9 ms** | `17526029336667830577` | 1,22× | 100% *(niebezpieczny)* |
 
 - **Stress-test wielowątkowy (`cpu4` → `cpu5`, 2 000 000 iteracji):** `safe_relaxed_tso` = **0 naruszeń spójności** ✅
+
+---
+
+## 6. Etap 3 — Trwały Cache AOT (`.b0lt`, LRU + SMC) i Dynamiczna Topologia big.LITTLE
+
+- **Testy jednostkowe:** `ctest` **5/5 PASS** (nowy `aot_disk_cache_test` zweryfikował HIT/MISS, klucz ISA, inwalidację SMC i LRU eviction).
+- **AOT Disk Cache (`sample_game.exe` → `build/aot_cache_v1`):**
+  - Cold Run (Cache MISS — PE parse + x86-64 decode + Safe TSO Elision + zapis): **708 µs**
+  - Warm Run (Cache HIT — bezpośredni odczyt z dysku): **224 µs** (**3,16× szybciej**, zero ponownego dekodowania).
+
+### Pomiary topologii big.LITTLE na fizycznym telefonie (`Dimensity 8300-Ultra`, 50 mln iteracji `pe_game_loop` `safe_relaxed_tso`):
+Automatyczna detekcja z sysfs: `Detected CPUs: 8 | LITTLE=cpu0(2200MHz) Big=cpu4(3200MHz) Prime=cpu7(3350MHz)`
+
+| Klaster CPU | Czas wykonania | Względem `LITTLE` | Obserwacja inżynierska |
+| :--- | :---: | :---: | :--- |
+| **Efficiency (`cpu0`, Cortex-A510 2,2 GHz)** | **390,9 ms** | 1,00× | Unikać dla głównego wątku gry; używać do tła/cache AOT |
+| **Performance (`cpu4`, Cortex-A715 3,2 GHz)** | **129,0 ms** | **3,03× szybciej** | **Optymalny klaster docelowy** (stabilny, najszybszy) |
+| **Prime (`cpu7`, Cortex-A715 3,35 GHz)** | **144,4 ms** | 2,70× szybciej | Wolniejszy od `Big` w obciążeniu ciągłym (throttling / zadania foreground Androida) |
+
+- **PE32+ `.exe` Safe TSO Elision (`cpu4`):** `full_tso` **159,7 ms** → `safe_relaxed_tso` **127,9 ms** (**1,24×**, **94%** odzyskanej luki vs `unsafe_no_tso` 126,1 ms).
+- **Stress-test wielowątkowy (`Big` → `Big+1`, 2 000 000 iteracji):** `safe_relaxed_tso` = **0 naruszeń spójności** ✅

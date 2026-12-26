@@ -1,3 +1,4 @@
+#include "cache/aot-disk-cache.hpp"
 #include "decode/x86-64-decoder.hpp"
 #include "emit/aarch64-emitter.hpp"
 #include "pe/pe-builder.hpp"
@@ -5,6 +6,7 @@
 #include "tso/tso-elision-pass.hpp"
 #include "workloads.hpp"
 
+#include <chrono>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -93,6 +95,7 @@ void emit_and_report(b0lt::ir::Function& fn, std::ofstream& asm_file) {
 int main(int argc, char** argv) {
   std::string pe_path;
   std::string out_path;
+  std::string cache_dir;
   std::string fn_name = "pe_lifted_kernel";
 
   for (int i = 1; i < argc; ++i) {
@@ -103,6 +106,8 @@ int main(int argc, char** argv) {
       pe_path = argv[++i];
     } else if (arg == "--emit-asm" && i + 1 < argc) {
       out_path = argv[++i];
+    } else if (arg == "--cache-dir" && i + 1 < argc) {
+      cache_dir = argv[++i];
     } else if (arg == "--name" && i + 1 < argc) {
       fn_name = argv[++i];
     }
@@ -120,11 +125,33 @@ int main(int argc, char** argv) {
 
   std::cout << "=== b0lt-aot: Safe TSO Elision Report ===\n";
   if (!pe_path.empty()) {
+    const auto t0 = std::chrono::steady_clock::now();
     const auto parsed = b0lt::pe::load_pe64_file(pe_path);
     if (!parsed.ok) {
       std::cerr << "PE parse error: " << parsed.error << "\n";
       return 1;
     }
+
+    const uint64_t pe_hash = b0lt::cache::hash_pe_bytes(parsed.image.raw_bytes);
+    const uint32_t isa_mask = b0lt::cache::kIsaLrcpc2 | b0lt::cache::kIsaLse |
+                              b0lt::cache::kIsaLse2 | b0lt::cache::kIsaFlagM2;
+
+    if (!cache_dir.empty()) {
+      b0lt::cache::AotDiskCache cache(cache_dir);
+      if (const auto hit = cache.lookup(pe_hash, isa_mask); hit.has_value()) {
+        if (asm_file.is_open()) {
+          asm_file << hit->assembly_payload;
+        }
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+        std::cout << "AOT Cache HIT (pe_hash=0x" << std::hex << pe_hash << std::dec
+                  << ", relaxed=" << hit->relaxed_ops << ", kept_tso=" << hit->kept_tso_ops
+                  << ") in " << us << " us\n";
+        return 0;
+      }
+    }
+
     auto decoded = b0lt::decode::decode_pe64_function(parsed.image, fn_name);
     if (!decoded.ok) {
       std::cerr << "x86-64 decode error: " << decoded.error << "\n";
@@ -132,7 +159,41 @@ int main(int argc, char** argv) {
     }
     std::cout << "Loaded PE32+: " << pe_path << " (decoded " << decoded.decoded_x86_insts
               << " x86-64 insts, " << decoded.decoded_bytes << " bytes)\n";
-    emit_and_report(decoded.function, asm_file);
+
+    const auto stats = b0lt::tso::run_safe_tso_elision(decoded.function);
+    std::cout << "Function: " << decoded.function.name << "\n"
+              << "  Total mem ops:          " << stats.total_mem_ops << "\n"
+              << "  Relaxed (stack-local):  " << stats.relaxed_stack_local << "\n"
+              << "  Relaxed (.rdata RO):    " << stats.relaxed_readonly << "\n"
+              << "  Kept TSO (shared/esc):  " << stats.kept_shared_or_escaped << "\n"
+              << "  Kept TSO (atomics):     " << stats.kept_atomic << "\n"
+              << "  Safe TSO elision ratio: " << std::fixed << std::setprecision(1)
+              << stats.elision_percent() << "%\n";
+
+    const auto r_full = b0lt::emit::emit_aarch64_function(
+        decoded.function, decoded.function.name + "_full_tso", b0lt::emit::EmitMode::FullTso);
+    const auto r_unsafe = b0lt::emit::emit_aarch64_function(
+        decoded.function, decoded.function.name + "_unsafe_no_tso",
+        b0lt::emit::EmitMode::UnsafeNoTso);
+    const auto r_safe = b0lt::emit::emit_aarch64_function(
+        decoded.function, decoded.function.name + "_safe_relaxed_tso",
+        b0lt::emit::EmitMode::SafeRelaxedTso);
+    const std::string combined =
+        r_full.assembly + "\n" + r_unsafe.assembly + "\n" + r_safe.assembly + "\n";
+
+    if (asm_file.is_open()) {
+      asm_file << combined;
+    }
+    if (!cache_dir.empty()) {
+      b0lt::cache::AotDiskCache cache(cache_dir);
+      cache.store({pe_hash, isa_mask, stats.total_relaxed(),
+                   stats.kept_shared_or_escaped + stats.kept_atomic, combined});
+      const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                          std::chrono::steady_clock::now() - t0)
+                          .count();
+      std::cout << "AOT Cache MISS -> compiled & stored (pe_hash=0x" << std::hex << pe_hash
+                << std::dec << ") in " << us << " us\n";
+    }
   } else {
     std::vector<b0lt::ir::Function> fns = {
         b0lt::workloads::make_game_physics_hot_loop(),

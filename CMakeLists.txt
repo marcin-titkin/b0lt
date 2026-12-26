@@ -11,6 +11,7 @@ add_library(b0lt_core STATIC
   src/ir/cfg-builder.cpp
   src/pe/pe-parser.cpp
   src/decode/x86-64-decoder.cpp
+  src/cache/aot-disk-cache.cpp
   src/tso/stack-escape-analyzer.cpp
   src/tso/tso-elision-pass.cpp
   src/emit/aarch64-emitter.cpp
@@ -37,3 +38,7 @@ add_test(NAME tso_elision_pass_test COMMAND tso_elision_pass_test)
 add_executable(aarch64_emitter_test src/emit/aarch64-emitter.test.cpp)
 target_link_libraries(aarch64_emitter_test PRIVATE b0lt_core)
 add_test(NAME aarch64_emitter_test COMMAND aarch64_emitter_test)
+
+add_executable(aot_disk_cache_test src/cache/aot-disk-cache.test.cpp)
+target_link_libraries(aot_disk_cache_test PRIVATE b0lt_core)
+add_test(NAME aot_disk_cache_test COMMAND aot_disk_cache_test)
