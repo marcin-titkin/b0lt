@@ -123,3 +123,16 @@ Automatyczna detekcja z sysfs: `Detected CPUs: 8 | LITTLE=cpu0(2200MHz) Big=cpu4
     - `full_tso`: **155,4 ms** (`return = 15608741761882735760`, `*shared_out = 15572491760907735729`)
     - **`safe_relaxed_tso` (b0lt):** **140,4 ms** (**1,10×**, **64%** odzyskanej luki TSO, **identyczny wynik bit-w-bit**)
     - `unsafe_no_tso`: **132,0 ms**
+
+---
+
+## 10. Etap 6 — SSE2 → ARM64 NEON na prawdziwym Windows 3D Raytracer `.exe` (`real_win_3d.exe`)
+
+- **Źródło:** `bench/real_win_3d.c` skompilowane przez `clang --target=x86_64-pc-windows-msvc -O1 -mno-sse3` + `lld-link` do prawdziwego Windowsowego `PE32+ executable (console) x86-64, for MS Windows, 3 sections` (`build/real_win_3d.exe`).
+- **Analiza `b0lt-aot`:** 128 prawdziwych instrukcji x86-64 + SSE2 (641 B), **92,3% Safe TSO Elision** (36/39 dostępów stosu zrelaksowanych do bezpośrednich `ldr s` / `str s` NEON; 3 zapisy RGB do współdzielonego framebuffera `out_rgb` zachowane z TSO `stlurb`).
+- **Weryfikacja piksel-w-piksel (256×256 RGB24 × 400 klatek na `Dimensity 8300-Ultra cpu4`):**
+  - Natywny PC x86-64: `pixel_checksum = 13907227`
+  - Telefon ARM64 (`full_tso`): **420 ms (952,1 FPS)** | `pixel_checksum = 13907227`
+  - **Telefon ARM64 (`safe_relaxed_tso` — b0lt):** **275 ms (1 450,0 FPS)** | `pixel_checksum = 13907227` (**1,52× przyspieszenia**, **~100% odzyskanej luki TSO**)
+  - Telefon ARM64 (`unsafe_no_tso`): **282 ms (1 414,3 FPS)** | `pixel_checksum = 13907227`
+- **Kluczowe odkrycie:** w kodzie zmiennoprzecinkowym SSE2 (typowym dla gier 3D!) zysk Safe TSO Elision jest jeszcze większy (**1,52×**), ponieważ eliminuje pośrednictwo rejestrów całkowitych (`ldapur w12` + `fmov s, w12` → bezpośrednie NEON `ldr s` / `str s`).

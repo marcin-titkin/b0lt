@@ -62,6 +62,7 @@ void build_cfg(Function& fn) {
       case Opcode::BranchLt:
       case Opcode::BranchEq:
       case Opcode::BranchNe:
+      case Opcode::BranchLeU:
         add_edge(fn, static_cast<int32_t>(i), last.target_block);
         if (i + 1 < n) {
           add_edge(fn, static_cast<int32_t>(i), static_cast<int32_t>(i + 1));

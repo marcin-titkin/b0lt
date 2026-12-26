@@ -35,8 +35,9 @@ TsoElisionStats run_safe_tso_elision(ir::Function& fn) {
         continue;
       }
 
-      // Load64 uses src1 as base; Store64 uses dst as base (src1 is value).
-      const ir::Reg base_reg = (inst.op == ir::Opcode::Load64) ? inst.src1 : inst.dst;
+      // Loads use src1 as base; Stores use dst as base.
+      const bool is_load = (inst.op == ir::Opcode::Load64 || inst.op == ir::Opcode::LoadF32);
+      const ir::Reg base_reg = is_load ? inst.src1 : inst.dst;
       const auto& reg_state = escape.inst_reg_states[b][i];
       const PtrOrigin base = reg_state[static_cast<size_t>(base_reg)];
 

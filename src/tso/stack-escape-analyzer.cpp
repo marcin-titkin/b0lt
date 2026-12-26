@@ -101,12 +101,27 @@ void transfer_inst(const ir::Instruction& inst, RegState& state,
     }
     case ir::Opcode::MulReg:
     case ir::Opcode::XorReg:
+    case ir::Opcode::SarImm:
+    case ir::Opcode::CmovGe:
+    case ir::Opcode::CmovAe:
     case ir::Opcode::Load64:
     case ir::Opcode::LoadReadOnly64:
-      // Conservative: values loaded from memory are treated as NonStack.
+    case ir::Opcode::MovF32Bits:
+    case ir::Opcode::MovF32Reg:
+    case ir::Opcode::LoadF32:
+    case ir::Opcode::AddF32:
+    case ir::Opcode::SubF32:
+    case ir::Opcode::MulF32:
+    case ir::Opcode::DivF32:
+    case ir::Opcode::CvtI64ToF32:
+    case ir::Opcode::CvtF32ToI64:
+      // Conservative: values computed or loaded from memory are treated as NonStack.
       state[idx(inst.dst)] = {PtrKind::NonStack, 0};
       break;
-    case ir::Opcode::Store64: {
+    case ir::Opcode::Store64:
+    case ir::Opcode::Store32:
+    case ir::Opcode::Store8Indexed:
+    case ir::Opcode::StoreF32: {
       // Storing a stack-derived pointer into memory escapes that stack slot!
       const auto val = state[idx(inst.src1)];
       if (val.is_stack_derived()) {
@@ -136,10 +151,13 @@ void transfer_inst(const ir::Instruction& inst, RegState& state,
     case ir::Opcode::AtomicInc64:
     case ir::Opcode::FenceTso:
     case ir::Opcode::CmpReg:
+    case ir::Opcode::CmpImm:
+    case ir::Opcode::CmpF32:
     case ir::Opcode::TestReg:
     case ir::Opcode::BranchLt:
     case ir::Opcode::BranchEq:
     case ir::Opcode::BranchNe:
+    case ir::Opcode::BranchLeU:
     case ir::Opcode::Jump:
       break;
   }
