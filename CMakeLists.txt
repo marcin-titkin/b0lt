@@ -13,6 +13,8 @@ add_library(b0lt_core STATIC
   src/decode/x86-64-decoder.cpp
   src/cache/aot-disk-cache.cpp
   src/mem/shadow-page-tracker.cpp
+  src/gpu/icd-selector.cpp
+  src/gpu/dac-swapchain.cpp
   src/tso/stack-escape-analyzer.cpp
   src/tso/tso-elision-pass.cpp
   src/emit/aarch64-emitter.cpp
@@ -47,3 +49,7 @@ add_test(NAME aot_disk_cache_test COMMAND aot_disk_cache_test)
 add_executable(shadow_page_tracker_test src/mem/shadow-page-tracker.test.cpp)
 target_link_libraries(shadow_page_tracker_test PRIVATE b0lt_core)
 add_test(NAME shadow_page_tracker_test COMMAND shadow_page_tracker_test)
+
+add_executable(dac_gpu_test src/gpu/dac-gpu.test.cpp)
+target_link_libraries(dac_gpu_test PRIVATE b0lt_core)
+add_test(NAME dac_gpu_test COMMAND dac_gpu_test)

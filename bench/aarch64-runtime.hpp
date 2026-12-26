@@ -62,6 +62,16 @@ inline int64_t sys_openat_ro(const char* path) {
   return x0;
 }
 
+inline int64_t sys_openat_rw(const char* path) {
+  register int64_t x0 asm("x0") = -100; // AT_FDCWD
+  register const char* x1 asm("x1") = path;
+  register int64_t x2 asm("x2") = 2;    // O_RDWR
+  register int64_t x3 asm("x3") = 0;
+  register int64_t x8 asm("x8") = 56;   // __NR_openat
+  asm volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory");
+  return x0;
+}
+
 inline int64_t sys_read(int fd, char* buf, uint64_t len) {
   register int64_t x0 asm("x0") = fd;
   register char* x1 asm("x1") = buf;

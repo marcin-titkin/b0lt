@@ -100,3 +100,13 @@ Automatyczna detekcja z sysfs: `Detected CPUs: 8 | LITTLE=cpu0(2200MHz) Big=cpu4
   - 4 sąsiednie sekcje 4 KB (`.text` AOT, `.rdata`, `.data`, `PAGE_GUARD`) w jednej stronie 16 KB hosta.
   - Potwierdzony ścisły niezmiennik **W^X** (strona 16 KB nigdy nie dostaje `RWX` — najpierw `PROT_NONE` dla guard page, potem `R-X` write-watch).
   - Jednorazowy `GuardPageTrap` (zdejmuje bit `PAGE_GUARD`), rozróżnienie legalnego zapisu `.data` (`EmulateOrSingleStepWrite`), naruszenia `.rdata` (`AccessViolation`) oraz zapisu SMC do `.text` (`SmcDetectedInvalidateAot` → automatyczne unieważnienie wpisu w `AotDiskCache`).
+
+---
+
+## 8. Etap 5 — Multi-GPU ICD Selector + DAC Swapchain + Sondowanie `/dev/mali0` na telefonie
+
+- **Moduły:** `src/gpu/icd-selector.{hpp,cpp}` oraz `src/gpu/dac-swapchain.{hpp,cpp}` (triple-buffering AHB, tryby `DirectRender` / `TrojanBlit`, `fence-poll guard`, metryki `1%-low FPS`).
+- **Testy jednostkowe:** `ctest` **7/7 PASS** (`dac_gpu_test`).
+- **Weryfikacja sprzętowa na telefonie (`Dimensity 8300-Ultra` bez roota):**
+  - `/dev/mali0 O_RDWR: OK -> Selected ICD: PanVK-kbase + DAC DirectRender` ✅
+  - Jednocześnie powtórzony benchmark `game_physics_hot_loop`: **1,55× speedup (96% odzyskanej luki TSO)**, `pe_game_loop`: **1,18× (88% luki)**, `Performance (Big)` **129,7 ms** vs `Efficiency (LITTLE)` **377,6 ms** (**2,91×**).

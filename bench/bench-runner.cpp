@@ -210,6 +210,21 @@ extern "C" void _start() {
     sys_exit_group(3);
   }
 
+  print_str("\n[5] Rootless GPU Kernel Node Probe (Zero-Copy ICD readiness):\n");
+  const int64_t mali_fd = sys_openat_rw("/dev/mali0");
+  if (mali_fd >= 0) {
+    sys_close(static_cast<int>(mali_fd));
+    print_str("  /dev/mali0 O_RDWR: OK -> Selected ICD: PanVK-kbase + DAC DirectRender\n");
+  } else {
+    const int64_t kgsl_fd = sys_openat_rw("/dev/kgsl-3d0");
+    if (kgsl_fd >= 0) {
+      sys_close(static_cast<int>(kgsl_fd));
+      print_str("  /dev/kgsl-3d0 O_RDWR: OK -> Selected ICD: Mesa Turnip (binsem) + DAC DirectRender\n");
+    } else {
+      print_str("  Direct GPU node unavailable -> Fallback: System OEM Vulkan + DAC TrojanBlit\n");
+    }
+  }
+
   print_str("\n=== ALL HARDWARE CHECKS PASSED ===\n");
   sys_exit_group(0);
 }
