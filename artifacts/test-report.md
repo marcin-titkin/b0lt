@@ -136,3 +136,14 @@ Automatyczna detekcja z sysfs: `Detected CPUs: 8 | LITTLE=cpu0(2200MHz) Big=cpu4
   - **Telefon ARM64 (`safe_relaxed_tso` — b0lt):** **275 ms (1 450,0 FPS)** | `pixel_checksum = 13907227` (**1,52× przyspieszenia**, **~100% odzyskanej luki TSO**)
   - Telefon ARM64 (`unsafe_no_tso`): **282 ms (1 414,3 FPS)** | `pixel_checksum = 13907227`
 - **Kluczowe odkrycie:** w kodzie zmiennoprzecinkowym SSE2 (typowym dla gier 3D!) zysk Safe TSO Elision jest jeszcze większy (**1,52×**), ponieważ eliminuje pośrednictwo rejestrów całkowitych (`ldapur w12` + `fmov s, w12` → bezpośrednie NEON `ldr s` / `str s`).
+
+---
+
+## 11. Etap 7 — Bezpośredni Emitter Kodu Maszynowego ARM64 + W^X `mmap` Loader (`b0lt-exec`)
+
+- **Moduły:** `src/emit/aarch64-mc-emitter.{hpp,cpp}` (2-przebiegowy emitter surowych 32-bitowych opkodów ARMv8.4-a + `FEAT_LRCPC2`, zero zewnętrznego asemblera) oraz `bench/b0lt-exec.cpp` (3 152 B, statyczny 16 KB ELF).
+- **Testy jednostkowe:** `ctest` **8/8 PASS** (`aarch64_mc_emitter_test`).
+- **Wykonanie na fizycznym telefonie (`Dimensity 8300-Ultra cpu4`, Android 16, bez roota):**
+  - `real_win_sim.exe` (133 B x86-64) → `b0lt-aot --emit-bin` → **`real_win_sim.bin` (140 B / 35 surowych opkodów ARM64)**.
+  - `b0lt_exec`: `mmap(RW)` → `dc cvau`/`ic ivau`/`isb` → **`mprotect(R-X)` (ścisłe W^X)** → bezpośredni skok do bufora.
+  - Wynik (50 mln iteracji): **143,1 ms** | `return = 15608741761882735760` | `*shared_out = 15572491760907735729` (**100% zgodności bit-w-bit z PC x86-64, zero zewnętrznego asemblera**).

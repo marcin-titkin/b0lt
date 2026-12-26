@@ -1,6 +1,7 @@
 #include "cache/aot-disk-cache.hpp"
 #include "decode/x86-64-decoder.hpp"
 #include "emit/aarch64-emitter.hpp"
+#include "emit/aarch64-mc-emitter.hpp"
 #include "pe/pe-builder.hpp"
 #include "pe/pe-parser.hpp"
 #include "tso/tso-elision-pass.hpp"
@@ -95,6 +96,7 @@ void emit_and_report(b0lt::ir::Function& fn, std::ofstream& asm_file) {
 int main(int argc, char** argv) {
   std::string pe_path;
   std::string out_path;
+  std::string bin_path;
   std::string cache_dir;
   std::string fn_name = "pe_lifted_kernel";
 
@@ -106,6 +108,8 @@ int main(int argc, char** argv) {
       pe_path = argv[++i];
     } else if (arg == "--emit-asm" && i + 1 < argc) {
       out_path = argv[++i];
+    } else if (arg == "--emit-bin" && i + 1 < argc) {
+      bin_path = argv[++i];
     } else if (arg == "--cache-dir" && i + 1 < argc) {
       cache_dir = argv[++i];
     } else if (arg == "--name" && i + 1 < argc) {
@@ -183,6 +187,24 @@ int main(int argc, char** argv) {
 
     if (asm_file.is_open()) {
       asm_file << combined;
+    }
+    if (!bin_path.empty()) {
+      const auto mc = b0lt::emit::emit_aarch64_machine_code(
+          decoded.function, b0lt::emit::EmitMode::SafeRelaxedTso);
+      if (!mc.ok) {
+        std::cerr << "Binary emit error: " << mc.error << "\n";
+        return 1;
+      }
+      const auto bytes = mc.to_bytes();
+      std::ofstream bout(bin_path, std::ios::binary | std::ios::trunc);
+      if (!bout) {
+        std::cerr << "Error: cannot open binary output " << bin_path << "\n";
+        return 1;
+      }
+      bout.write(reinterpret_cast<const char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+      std::cout << "Emitted raw ARM64 machine code: " << bin_path << " (" << bytes.size()
+                << " bytes, " << mc.words.size() << " opcodes, zero external assembler)\n";
     }
     if (!cache_dir.empty()) {
       b0lt::cache::AotDiskCache cache(cache_dir);

@@ -18,6 +18,7 @@ add_library(b0lt_core STATIC
   src/tso/stack-escape-analyzer.cpp
   src/tso/tso-elision-pass.cpp
   src/emit/aarch64-emitter.cpp
+  src/emit/aarch64-mc-emitter.cpp
 )
 target_include_directories(b0lt_core PUBLIC src)
 
@@ -53,3 +54,7 @@ add_test(NAME shadow_page_tracker_test COMMAND shadow_page_tracker_test)
 add_executable(dac_gpu_test src/gpu/dac-gpu.test.cpp)
 target_link_libraries(dac_gpu_test PRIVATE b0lt_core)
 add_test(NAME dac_gpu_test COMMAND dac_gpu_test)
+
+add_executable(aarch64_mc_emitter_test src/emit/aarch64-mc-emitter.test.cpp)
+target_link_libraries(aarch64_mc_emitter_test PRIVATE b0lt_core)
+add_test(NAME aarch64_mc_emitter_test COMMAND aarch64_mc_emitter_test)
