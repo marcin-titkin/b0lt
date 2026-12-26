@@ -187,3 +187,39 @@ Automatyczna detekcja z sysfs: `Detected CPUs: 8 | LITTLE=cpu0(2200MHz) Big=cpu4
   - **Notes:**
     - `GET_GPUPROPS` raw property IDs in CSF 1.21 differ slightly from legacy JM (`prop_id=56` returned `0x800`, not the 6-core `SHADER_PRESENT` mask of Mali-G615 MC6); this does not affect the SELinux proof (`rc=723`, `errno=0`, `83` props read cleanly).
     - The `213` vs `192 FPS` reading in this run reflects cold DVFS / screen-off throttling on `cpu4`; future in-app benchmarks should include a ~100 ms DVFS warmup loop with the screen unlocked.
+
+---
+
+## Stage 10 — Upstream `FEXCore::CPU::Arm64JITCore` Real Hardware Benchmark (`cpu4`, Xiaomi 14T)
+
+### 1. Soundness Fixes & Negative Unit Test (`TestRbpAsGeneralPurposeReg`)
+- Hardened `SafeTsoElisionPass.cpp`:
+  - Removed `OP_POP` from stack-derived sources (popped values such as saved caller `RBP` are arbitrary non-stack data).
+  - Added instruction-by-instruction `RbpLiveStack` tracking in Phase 2 plus `RbpClobberedBeforeBranch` invalidation across multi-block CFGs.
+- Verified with `fex_safe_tso_verify` (linked against `libFEXCore.a`, **4/4 PASS**):
+  - `TestStackAndRdataElision`: elided `5/6` (`83.3%`).
+  - `TestStackEscapeConservatism`: `0/2` elided (`BlocksWithStackEscape == 1`).
+  - `TestRegisterEscapeConservatism`: `0/1` elided (`BlocksWithStackEscape == 1`).
+  - `TestRbpAsGeneralPurposeReg`:
+    - Case A (`-fomit-frame-pointer`, `RBP` used as GPR heap pointer): **`0/2` elided** (both store and load remain `TSO`).
+    - Case B (`RBP` set from `RSP`, then overwritten by `RDI` mid-block): **`1/2` elided** (pre-clobber `[rbp - 8]` elided; post-clobber `[rbp + 8]` preserved as `OP_LOADMEMTSO`).
+
+### 2. Real PE32+ Audit (`-O1`, Default `-O2` without `/Oy-`, and `-O2 -fno-omit-frame-pointer`)
+Compiled `bench/big_win_game_engine.c` with `clang --target=x86_64-pc-windows-msvc`:
+- `big_win_game_engine_O1.exe`: `FEX-TSO=10 | +Elided=0 (+0.0%) | escapes=0`
+- `big_win_game_engine_O2.exe` (default `-O2`, no `/Oy-`): `FEX-TSO=10 | +Elided=0 (+0.0%) | escapes=1` — direct `[RSP]` locals are already elided by upstream FEX `IsNonTSOReg`, and `win_escaped_job_submit` is conservatively preserved (`escapes=1`).
+- `big_win_game_engine_fp.exe` (`-O2 -fno-omit-frame-pointer`, MSVC `/Oy-` / SEH frame pointer): `FEX-TSO=17 | +Elided=8 (stack=4+4) | +47.1% | escapes=0`.
+
+### 3. Real Upstream `FEXCore` ARM64 JIT Codegen (`win_particle_physics`, `0x140001100`)
+Emitted via `FEXCore::ContextImpl::GenerateIR` + `Arm64JITCore::EmitJITCode` targeting Xiaomi 14T (`SupportsRCPC=true`, `SupportsTSOImm9=true`, `SupportsAtomics=true`):
+- **Baseline TSO (`FEX_DISABLE_SAFE_TSO=1`):** `1216 bytes`, **`72` TSO barriers/ordered ops** (`dmb ish` / `dmb ishld` / `ldapr` / `stlr`).
+- **SafeTsoElision (`SafeTsoElisionPass` ON):** `1072 bytes` (`-144 bytes`), **`34` TSO barriers/ordered ops** (**`-38` barriers = `-52.8%`**).
+
+### 4. Real Silicon Benchmark on Xiaomi 14T (`cpu4`, Cortex-A715 @ 3.20 GHz)
+Executed both upstream `FEXCore` ARM64 JIT blobs natively via `bench/fex-arm64-tso-bench.cpp` + `bench/fex-arm64-trampoline.S` (`10.1 KB` 16 KB-aligned static ARM64 ELF), pinned to `cpu4`, with **200 ms DVFS warmup** and **10 interleaved rounds** (alternating `TSO/Elided` and `Elided/TSO`, `200,000` physics steps = `1.6M` particle updates per round):
+- **Correctness (500 steps):** `crc_tso = 4248177595`, `crc_elided = 4248177595` + byte-exact `Particle[8]` output (**`BIT-EXACT PASS`**).
+- **10 interleaved rounds:**
+  - `TSO`: `53.89 – 54.56 ms` (avg **`54.15 ms`**, **`369.32 FPS`**)
+  - `SafeTsoElision`: `4.93 – 4.99 ms` (avg **`4.96 ms`**, **`4030.60 FPS`**)
+  - **Real hardware speedup: `10.91×`** (`10.80× – 11.04×` across all 10 rounds).
+- **Root cause of `10.91×` gain on ARMv9 Cortex-A715:** `FEAT_LRCPC2` (`LDAPR`/`STLR`) covers only scalar GPRs — for SSE2/FP vector stack loads/stores via `[RBP - off]` (`local_buf[8]`), upstream FEXCore must emit full `dmb ish` / `dmb ishld` barriers on every iteration, stalling the out-of-order pipeline. `SafeTsoElisionPass` safely removes those inner-loop barriers while preserving all barriers on `shared_out`.

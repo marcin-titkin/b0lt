@@ -20,6 +20,7 @@ $end_info$
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 
 namespace FEXCore::IR {
 
@@ -54,6 +55,9 @@ private:
 };
 
 void SafeTsoElisionPass::Run(IREmitter* IREmit) {
+  if (std::getenv("FEX_DISABLE_SAFE_TSO")) {
+    return;
+  }
   FEXCORE_PROFILE_SCOPED("PassManager::SafeTsoElision");
 
   auto CurrentIR = IREmit->ViewIR();
@@ -69,6 +73,7 @@ void SafeTsoElisionPass::Run(IREmitter* IREmit) {
   fextl::vector<uint8_t> IsReadOnlyPtr(SSACount, 0);
 
   bool EntrySetsRbpFrame = false;
+  bool RbpClobberedBeforeBranch = false;
   bool RbpLiveStack = false;
   bool FunctionStackEscaped = false;
 
@@ -105,7 +110,8 @@ void SafeTsoElisionPass::Run(IREmitter* IREmit) {
   // Phase 1: Function-wide stack/RBP frame propagation & conservative escape detection.
   bool IsFirstBlock = true;
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    RbpLiveStack = EntrySetsRbpFrame;
+    RbpLiveStack = IsFirstBlock ? false : EntrySetsRbpFrame;
+    bool BlockClobberedRbp = false;
 
     for (auto [CodeNode, IROp] : CurrentIR.GetCode(BlockNode)) {
       const auto ID = CurrentIR.GetID(CodeNode).Value;
@@ -135,9 +141,11 @@ void SafeTsoElisionPass::Run(IREmitter* IREmit) {
         }
         break;
       }
-      case OP_PUSH:
-      case OP_POP: {
-        IsStackDerived[ID] = 1;
+      case OP_JUMP:
+      case OP_CONDJUMP: {
+        if (BlockClobberedRbp) {
+          RbpClobberedBeforeBranch = true;
+        }
         break;
       }
       case OP_LOADREGISTER: {
@@ -159,6 +167,8 @@ void SafeTsoElisionPass::Run(IREmitter* IREmit) {
             RbpLiveStack = ValIsStack;
             if (IsFirstBlock && ValIsStack) {
               EntrySetsRbpFrame = true;
+            } else if (!ValIsStack) {
+              BlockClobberedRbp = true;
             }
           } else if (DstReg.Reg != X86State::REG_RSP && ValIsStack) {
             FunctionStackEscaped = true;
@@ -234,6 +244,8 @@ void SafeTsoElisionPass::Run(IREmitter* IREmit) {
           RbpLiveStack = (IsStackDerived[ID] != 0);
           if (IsFirstBlock && RbpLiveStack) {
             EntrySetsRbpFrame = true;
+          } else if (!RbpLiveStack) {
+            BlockClobberedRbp = true;
           }
         } else if (DstReg.Reg != X86State::REG_RSP && IsStackDerived[ID] != 0) {
           FunctionStackEscaped = true;
@@ -249,10 +261,25 @@ void SafeTsoElisionPass::Run(IREmitter* IREmit) {
   }
 
   // Phase 2: Elide TSO on proven-safe stack-local or read-only .rdata accesses.
-  RbpLiveStack = EntrySetsRbpFrame;
+  // Track RbpLiveStack instruction-by-instruction so any non-stack overwrite of RBP
+  // immediately disables RBP-based elision.
+  const bool FunctionWideRbpSafe = EntrySetsRbpFrame && !RbpClobberedBeforeBranch;
+  IsFirstBlock = true;
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    RbpLiveStack = IsFirstBlock ? false : FunctionWideRbpSafe;
     for (auto [CodeNode, IROp] : CurrentIR.GetCode(BlockNode)) {
-      if (IROp->Op == OP_LOADMEMTSO) {
+      const auto ID = CurrentIR.GetID(CodeNode).Value;
+      const PhysicalRegister DstReg(CodeNode);
+
+      if (IROp->Op == OP_STOREREGISTER) {
+        if (DstReg.AsRegClass() == RegClass::GPRFixed && DstReg.Reg == X86State::REG_RBP) {
+          const auto* Op = IROp->C<IROp_StoreRegister>();
+          RbpLiveStack = SafeNodeStack(Op->Value);
+        }
+      } else if (IROp->Op != OP_LOADREGISTER &&
+                 DstReg.AsRegClass() == RegClass::GPRFixed && DstReg.Reg == X86State::REG_RBP) {
+        RbpLiveStack = (IsStackDerived[ID] != 0);
+      } else if (IROp->Op == OP_LOADMEMTSO) {
         LocalStats.TotalTsoMemOps++;
         auto* Op = IROp->CW<IROp_LoadMemTSO>();
         if (!FunctionStackEscaped && SafeNodeStack(Op->Addr)) {
@@ -275,6 +302,7 @@ void SafeTsoElisionPass::Run(IREmitter* IREmit) {
         }
       }
     }
+    IsFirstBlock = false;
   }
 
   if (ExternalStats) {
