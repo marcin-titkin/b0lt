@@ -110,3 +110,16 @@ Automatyczna detekcja z sysfs: `Detected CPUs: 8 | LITTLE=cpu0(2200MHz) Big=cpu4
 - **Weryfikacja sprzętowa na telefonie (`Dimensity 8300-Ultra` bez roota):**
   - `/dev/mali0 O_RDWR: OK -> Selected ICD: PanVK-kbase + DAC DirectRender` ✅
   - Jednocześnie powtórzony benchmark `game_physics_hot_loop`: **1,55× speedup (96% odzyskanej luki TSO)**, `pe_game_loop`: **1,18× (88% luki)**, `Performance (Big)` **129,7 ms** vs `Efficiency (LITTLE)` **377,6 ms** (**2,91×**).
+
+---
+
+## 9. Test End-to-End na prawdziwym Windows `.exe` (Clang MSVC + `lld-link` → `b0lt-aot` → ARM64)
+
+- **Źródło:** `bench/real_win_sim.c` skompilowane przez `clang --target=x86_64-pc-windows-msvc -O1` + `lld-link /subsystem:console /nodefaultlib` do prawdziwego `PE32+ executable (console) x86-64, for MS Windows` (`build/real_win_sim.exe`).
+- **Analiza `b0lt-aot`:** 29 prawdziwych instrukcji x86-64 (133 B), **93,3% Safe TSO Elision** (14 dostępów stosu zrelaksowanych, 1 zapis `*shared_out` zachowany z TSO).
+- **Weryfikacja bit-w-bit (50 mln iteracji):**
+  - Referencja natywna x86-64 (PC): `return = 15608741761882735760`, `*shared_out = 15572491760907735729`
+  - **Telefon ARM64 (`Dimensity 8300-Ultra cpu4`, `b0lt`):**
+    - `full_tso`: **155,4 ms** (`return = 15608741761882735760`, `*shared_out = 15572491760907735729`)
+    - **`safe_relaxed_tso` (b0lt):** **140,4 ms** (**1,10×**, **64%** odzyskanej luki TSO, **identyczny wynik bit-w-bit**)
+    - `unsafe_no_tso`: **132,0 ms**

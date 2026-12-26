@@ -140,7 +140,18 @@ DecodeResult decode_pe64_function(const pe::PeImage& image,
     di.rva = inst_rva;
 
     if (op == 0x90) {
-      // NOP
+      // Single-byte NOP
+    } else if (op == 0x0F) {
+      if (pos >= avail) { res.error = "Truncated 0F escape"; return res; }
+      const uint8_t op2 = code[pos++];
+      if (op2 == 0x1F) {
+        // Multi-byte NOP (Clang loop alignment padding)
+        ModRmMem m;
+        if (!decode_modrm(code, avail, pos, rex_r, rex_b, m)) { res.error = "Truncated 0F 1F"; return res; }
+      } else {
+        res.error = "Unsupported 0F opcode: 0x" + std::to_string(op2);
+        return res;
+      }
     } else if (op == 0xC3) {
       di.ir_ops.push_back({ir::Opcode::Ret});
       decoded.push_back(di);
@@ -206,8 +217,13 @@ DecodeResult decode_pe64_function(const pe::PeImage& image,
         }
       } else if (op == 0x01 && !m.is_mem) {
         di.ir_ops.push_back({ir::Opcode::AddReg, rm, rm, r});
-      } else if (op == 0x03 && !m.is_mem) {
-        di.ir_ops.push_back({ir::Opcode::AddReg, r, r, rm});
+      } else if (op == 0x03) {
+        if (m.is_mem) {
+          di.ir_ops.push_back({ir::Opcode::Load64, ir::Reg::R11, m.base, ir::Reg::Rax, m.disp});
+          di.ir_ops.push_back({ir::Opcode::AddReg, r, r, ir::Reg::R11});
+        } else {
+          di.ir_ops.push_back({ir::Opcode::AddReg, r, r, rm});
+        }
       } else if (op == 0x31 && !m.is_mem) {
         if (rm == r) di.ir_ops.push_back({ir::Opcode::MovImm, rm, rm, rm, 0});
         else di.ir_ops.push_back({ir::Opcode::XorReg, rm, rm, r});
@@ -239,13 +255,36 @@ DecodeResult decode_pe64_function(const pe::PeImage& image,
       } else if (subop == 5) {
         di.ir_ops.push_back({ir::Opcode::SubImm, rm, rm, ir::Reg::Rax, imm});
       }
+    } else if (op == 0x85) {
+      ModRmMem m;
+      if (!decode_modrm(code, avail, pos, rex_r, rex_b, m)) { res.error = "Truncated 85"; return res; }
+      if (!m.is_mem) {
+        di.ir_ops.push_back({ir::Opcode::TestReg, ir::Reg::Rax, map_x86_reg(m.rm_field),
+                             map_x86_reg(m.reg_field)});
+      }
+    } else if (op == 0xC7) {
+      ModRmMem m;
+      if (!decode_modrm(code, avail, pos, rex_r, rex_b, m)) { res.error = "Truncated C7"; return res; }
+      int32_t imm = 0;
+      if (!read_i32(code, avail, pos, imm)) { res.error = "Truncated C7 imm32"; return res; }
+      if (m.is_mem) {
+        di.ir_ops.push_back({ir::Opcode::MovImm, ir::Reg::R11, ir::Reg::R11, ir::Reg::R11, imm});
+        di.ir_ops.push_back({ir::Opcode::Store64, m.base, ir::Reg::R11, ir::Reg::Rax, m.disp});
+      } else {
+        const ir::Reg rm = map_x86_reg(m.rm_field);
+        di.ir_ops.push_back({ir::Opcode::MovImm, rm, rm, rm, imm});
+      }
     } else if (op == 0xFF) {
       ModRmMem m;
       if (!decode_modrm(code, avail, pos, rex_r, rex_b, m)) { res.error = "Truncated FF"; return res; }
-      if (has_lock && (m.reg_field & 7) == 0 && m.is_mem) {
+      const uint8_t subop = m.reg_field & 7;
+      if (has_lock && subop == 0 && m.is_mem) {
         di.ir_ops.push_back({ir::Opcode::AtomicInc64, m.base, ir::Reg::Rax, ir::Reg::Rax, m.disp});
+      } else if (subop == 1 && !m.is_mem) {
+        const ir::Reg rm = map_x86_reg(m.rm_field);
+        di.ir_ops.push_back({ir::Opcode::SubImm, rm, rm, ir::Reg::Rax, 1});
       }
-    } else if (op == 0xEB || op == 0x7C || op == 0x75) {
+    } else if (op == 0xEB || op == 0x7C || op == 0x74 || op == 0x75) {
       if (pos >= avail) { res.error = "Truncated rel8"; return res; }
       const int8_t rel = static_cast<int8_t>(code[pos++]);
       const uint32_t next_rva = entry_rva + static_cast<uint32_t>(pos);
@@ -255,6 +294,7 @@ DecodeResult decode_pe64_function(const pe::PeImage& image,
       block_starts.insert(next_rva);
       const ir::Opcode br = (op == 0xEB) ? ir::Opcode::Jump
                           : (op == 0x7C) ? ir::Opcode::BranchLt
+                          : (op == 0x74) ? ir::Opcode::BranchEq
                                          : ir::Opcode::BranchNe;
       di.ir_ops.push_back({br});
     } else if (op == 0xE8) {
@@ -297,7 +337,7 @@ DecodeResult decode_pe64_function(const pe::PeImage& image,
   for (auto& bb : res.function.blocks) {
     for (auto& inst : bb.instructions) {
       if (inst.op == ir::Opcode::Jump || inst.op == ir::Opcode::BranchLt ||
-          inst.op == ir::Opcode::BranchNe) {
+          inst.op == ir::Opcode::BranchEq || inst.op == ir::Opcode::BranchNe) {
         const auto it = rva_to_bb.find(static_cast<uint32_t>(inst.target_block));
         if (it == rva_to_bb.end()) {
           res.error = "Branch target outside decoded function";

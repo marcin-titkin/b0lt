@@ -50,7 +50,9 @@ enum class Opcode : uint8_t {
   AtomicInc64,     // lock inc *(uint64_t*)(base + imm) — always strong
   FenceTso,        // explicit mfence / loop-boundary barrier
   CmpReg,          // flags = cmp(src1, src2)
+  TestReg,         // flags = test(src1, src2)
   BranchLt,        // if (lt) goto target_block
+  BranchEq,        // if (eq) goto target_block
   BranchNe,        // if (ne) goto target_block
   Jump,            // goto target_block
   CallExternal,    // opaque external call (may escape registers / synchronize)
@@ -76,8 +78,8 @@ struct Instruction {
   }
 
   bool is_terminator() const {
-    return op == Opcode::BranchLt || op == Opcode::BranchNe ||
-           op == Opcode::Jump || op == Opcode::Ret;
+    return op == Opcode::BranchLt || op == Opcode::BranchEq ||
+           op == Opcode::BranchNe || op == Opcode::Jump || op == Opcode::Ret;
   }
 };
 

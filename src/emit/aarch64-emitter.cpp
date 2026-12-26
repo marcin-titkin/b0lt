@@ -94,7 +94,7 @@ EmitResult emit_aarch64_function(const ir::Function& fn,
               << ", #" << inst.imm << "\n";
           break;
         case ir::Opcode::SubImm:
-          out << "  sub " << map_reg(inst.dst) << ", " << map_reg(inst.src1)
+          out << "  subs " << map_reg(inst.dst) << ", " << map_reg(inst.src1)
               << ", #" << inst.imm << "\n";
           break;
         case ir::Opcode::MulReg:
@@ -144,8 +144,14 @@ EmitResult emit_aarch64_function(const ir::Function& fn,
         case ir::Opcode::CmpReg:
           out << "  cmp " << map_reg(inst.src1) << ", " << map_reg(inst.src2) << "\n";
           break;
+        case ir::Opcode::TestReg:
+          out << "  tst " << map_reg(inst.src1) << ", " << map_reg(inst.src2) << "\n";
+          break;
         case ir::Opcode::BranchLt:
           out << "  b.lt " << block_label(symbol_name, inst.target_block) << "\n";
+          break;
+        case ir::Opcode::BranchEq:
+          out << "  b.eq " << block_label(symbol_name, inst.target_block) << "\n";
           break;
         case ir::Opcode::BranchNe:
           out << "  b.ne " << block_label(symbol_name, inst.target_block) << "\n";

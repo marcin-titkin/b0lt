@@ -136,7 +136,9 @@ void transfer_inst(const ir::Instruction& inst, RegState& state,
     case ir::Opcode::AtomicInc64:
     case ir::Opcode::FenceTso:
     case ir::Opcode::CmpReg:
+    case ir::Opcode::TestReg:
     case ir::Opcode::BranchLt:
+    case ir::Opcode::BranchEq:
     case ir::Opcode::BranchNe:
     case ir::Opcode::Jump:
       break;
