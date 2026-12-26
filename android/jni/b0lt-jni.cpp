@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <stdint.h>
 #include "../../bench/aarch64-runtime.hpp"
+#include "panvk-vulkan-bridge.hpp"
 
 // Windows MSVC x64 -> ARM64 AOT translated entrypoints from real_win_3d.exe
 extern "C" {
@@ -349,6 +350,37 @@ Java_dev_b0lt_app_B0ltNative_probeUntrustedApp(JNIEnv* env, jclass) {
   }
   out.append("\n");
 
+  // 3b. Rootless PanVK-kbase (Mesa 27.0.0) Vulkan 1.4 hardware GPU execution in untrusted_app
+  const b0lt::panvk::PanvkProbeResult pv = b0lt::panvk::probe_panvk_hardware(now_ns);
+  out.append("PanVK Vulkan 1.4: ");
+  if (pv.gpu_exec_ok) {
+    out.append("PASS gpu=");
+    out.append(pv.device_name);
+    out.append(" api=");
+    out.append_u64(pv.api_major);
+    out.append(".");
+    out.append_u64(pv.api_minor);
+    out.append(".");
+    out.append_u64(pv.api_patch);
+    out.append(" fill=");
+    out.append_u64(pv.verified_dwords);
+    out.append("/1024(");
+    out.append_hex(pv.readback_sample);
+    out.append(") submit=");
+    out.append_u64(pv.gpu_submit_us);
+    out.append("us");
+  } else {
+    out.append("FAIL step=");
+    out.append(pv.error_step);
+    out.append(" vk=");
+    out.append_i64(pv.last_vk_result);
+    if (pv.device_name[0] != '\0') {
+      out.append(" gpu=");
+      out.append(pv.device_name);
+    }
+  }
+  out.append("\n");
+
   // 4. big.LITTLE affinity in untrusted_app
   const BigLittleTopology topo = detect_big_little_topology();
   const int64_t aff_rc = pin_to_cpu(topo.big_cpu);
@@ -361,7 +393,11 @@ Java_dev_b0lt_app_B0ltNative_probeUntrustedApp(JNIEnv* env, jclass) {
   else { out.append("ERR "); out.append_i64(aff_rc); }
   out.append("\n");
 
-  // 5. Quick 100-frame benchmark of real_win_3d.exe inside untrusted_app (isolated g_probe_fb)
+  // 5. Quick 100-frame benchmark of real_win_3d.exe inside untrusted_app (100 ms DVFS warmup + isolated g_probe_fb)
+  const uint64_t warm_t0 = now_ns();
+  while (now_ns() - warm_t0 < 100000000ull) {
+    (void)win_render_3d_full_tso(0, 0, kW, g_probe_fb, kH);
+  }
   constexpr uint64_t kFrames = 100;
   (void)win_render_3d_full_tso(0, 0, kW, g_probe_fb, kH);
   uint64_t t0 = now_ns();

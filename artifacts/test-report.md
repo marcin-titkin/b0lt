@@ -223,3 +223,22 @@ Executed both upstream `FEXCore` ARM64 JIT blobs natively via `bench/fex-arm64-t
   - `SafeTsoElision`: `4.93 – 4.99 ms` (avg **`4.96 ms`**, **`4030.60 FPS`**)
   - **Real hardware speedup: `10.91×`** (`10.80× – 11.04×` across all 10 rounds).
 - **Root cause of `10.91×` gain on ARMv9 Cortex-A715:** `FEAT_LRCPC2` (`LDAPR`/`STLR`) covers only scalar GPRs — for SSE2/FP vector stack loads/stores via `[RBP - off]` (`local_buf[8]`), upstream FEXCore must emit full `dmb ish` / `dmb ishld` barriers on every iteration, stalling the out-of-order pipeline. `SafeTsoElisionPass` safely removes those inner-loop barriers while preserving all barriers on `shared_out`.
+
+---
+
+## Stage 11 — Rootless `PanVK-kbase` Vulkan 1.4 Hardware Execution Inside `dev.b0lt.app` (`untrusted_app`, Android 16)
+
+- **Implementation:** Added freestanding Vulkan 1.4 ICD bridge (`android/jni/panvk-vulkan-bridge.{hpp,cpp}`) + `libdl-stub.c` (`DT_NEEDED: [libandroid.so, libdl.so]`), bundled 16 KB-aligned `libvulkan_panfrost.so` (Mesa 27.0.0-devel) uncompressed in `lib/arm64-v8a/` (`zipalign -c -P 16` PASS, `apksigner verify` PASS), and added a 100 ms DVFS warmup before the in-app 3D `.exe` benchmark.
+- **Verified `logcat` on Xiaomi 14T (`2406APNFAG`, Mali-G615 MC6, Android 16, `u:r:untrusted_app:s0:c137,c257,c512,c768`):**
+  ```
+  12-26 22:22:32.342 20660 31030 I b0lt    : SELinux: u:r:untrusted_app:s0:c137,c257,c512,c768
+  12-26 22:22:32.342 20660 31030 I b0lt    : W^X mmap(RW)->mprotect(R-X): PASS (ret=0xB017)
+  12-26 22:22:32.342 20660 31030 I b0lt    : /dev/mali0 O_RDWR: OPEN OK
+  12-26 22:22:32.342 20660 31030 I b0lt    :   ioctl VERSION_CHECK_CSF: rc=0 errno=0(OK) ver=1.21
+  12-26 22:22:32.342 20660 31030 I b0lt    :   ioctl SET_FLAGS(0): rc=0 errno=0(OK)
+  12-26 22:22:32.342 20660 31030 I b0lt    :   ioctl GET_GPUPROPS: rc=723 errno=0(OK) props=83 prod=0xB8A3 gpu_id=0xB8A31030 rev=r1400000p0 cores=1(0x800)
+  12-26 22:22:32.342 20660 31030 I b0lt    : PanVK Vulkan 1.4: PASS gpu=Mali-G615 MC6 api=1.4.370 fill=1024/1024(0xB017CAFE) submit=485us
+  12-26 22:22:32.342 20660 31030 I b0lt    : Big core pin (cpu4 @ 3200 MHz): PASS
+  12-26 22:22:32.342 20660 31030 I b0lt    : 3D .exe (100f): TSO=772 FPS | Elided=1391 FPS (1.80x) | chk=EXACT
+  ```
+- **End-to-End Verdict:** Full rootless `b0lt` stack — W^X AOT execution, `SafeTsoElision` (**1.80×** in-app `real_win_3d.exe` at **1391 FPS**), live DAC `SurfaceView`, AND direct **Mesa PanVK Vulkan 1.4.370** hardware command submission + memory readback (`1024/1024` dwords `0xB017CAFE` in **485 µs** on **Mali-G615 MC6**) — verified inside a single standard `untrusted_app` APK on Android 16.
