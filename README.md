@@ -91,3 +91,7 @@ ctest --test-dir build --output-on-failure
 ## Scope & Disclaimer
 
 This repository is an **experimental systems research sandbox** built for studying binary translation memory-model optimizations and rootless userspace GPU drivers on Android. It contains **no proprietary drivers, firmware, cryptographic keys, or commercial game assets**; third-party binaries such as `libvulkan_panfrost.so` or `libFEXCore.a` are intentionally excluded from version control.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
