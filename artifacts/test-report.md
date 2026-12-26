@@ -147,3 +147,14 @@ Automatyczna detekcja z sysfs: `Detected CPUs: 8 | LITTLE=cpu0(2200MHz) Big=cpu4
   - `real_win_sim.exe` (133 B x86-64) → `b0lt-aot --emit-bin` → **`real_win_sim.bin` (140 B / 35 surowych opkodów ARM64)**.
   - `b0lt_exec`: `mmap(RW)` → `dc cvau`/`ic ivau`/`isb` → **`mprotect(R-X)` (ścisłe W^X)** → bezpośredni skok do bufora.
   - Wynik (50 mln iteracji): **143,1 ms** | `return = 15608741761882735760` | `*shared_out = 15572491760907735729` (**100% zgodności bit-w-bit z PC x86-64, zero zewnętrznego asemblera**).
+
+### Stage 8 — Minimal Android APK (`dev.b0lt.app`, DAC `ANativeWindow` + `untrusted_app` SELinux Verification on Android 16)
+- **Build:** 100% offline, zero NDK/Gradle (`clang++` + `ld.lld -z max-page-size=16384` + `javac` + `d8` + `aapt2` + `zipalign -P 16` + `apksigner`), `41 KB` APK, `DT_NEEDED: [libandroid.so]`, zero network permissions.
+- **Physical Device (`Xiaomi 14T`, Android 16 / API 36, `adb install -r`):**
+  - **SELinux Context:** `u:r:untrusted_app:s0:c137,c257,c512,c768`
+  - **W^X `mmap(RW) -> mprotect(R-X)` raw ARM64 execution:** `PASS (ret=0xB017)`
+  - **`/dev/mali0 O_RDWR` (PanVK-kbase rootless viability):** `PASS`
+  - **Big core affinity (`cpu4 @ 3200 MHz`):** `PASS`
+  - **`real_win_3d.exe` (100 frames in `untrusted_app`):** `TSO = 442 FPS` → `Safe TSO Elision = 1056 FPS` (**2.38x speedup**, `chk = EXACT`)
+  - **Live DAC `ANativeWindow` SurfaceView:** `~114 FPS` (`8714 us/frame`, near-120 Hz VSync)
+  - **Screenshot:** `artifacts/b0lt_apk_screen.png`
