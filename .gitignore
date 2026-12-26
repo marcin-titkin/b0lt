@@ -1,3 +1,14 @@
 build/
 *.o
+*.a
+*.so
+*.apk
+*.exe
+*.b0lt
+*.keys
+*.jks
+*.keystore
+.env
+.env.*
 *.S
+!bench/fex-arm64-trampoline.S
