@@ -90,3 +90,13 @@ Automatyczna detekcja z sysfs: `Detected CPUs: 8 | LITTLE=cpu0(2200MHz) Big=cpu4
 
 - **PE32+ `.exe` Safe TSO Elision (`cpu4`):** `full_tso` **159,7 ms** → `safe_relaxed_tso` **127,9 ms** (**1,24×**, **94%** odzyskanej luki vs `unsafe_no_tso` 126,1 ms).
 - **Stress-test wielowątkowy (`Big` → `Big+1`, 2 000 000 iteracji):** `safe_relaxed_tso` = **0 naruszeń spójności** ✅
+
+---
+
+## 7. Etap 4 — Shadow-Page Protection Tracker (4 KB-on-16 KB) + SMC → Cache Invalidation
+
+- **Moduł:** `src/mem/shadow-page-tracker.{hpp,cpp}` (83 + 137 linii, 0 warningów).
+- **Test integracyjny:** `shadow_page_tracker_test` (**ctest 6/6 PASS**):
+  - 4 sąsiednie sekcje 4 KB (`.text` AOT, `.rdata`, `.data`, `PAGE_GUARD`) w jednej stronie 16 KB hosta.
+  - Potwierdzony ścisły niezmiennik **W^X** (strona 16 KB nigdy nie dostaje `RWX` — najpierw `PROT_NONE` dla guard page, potem `R-X` write-watch).
+  - Jednorazowy `GuardPageTrap` (zdejmuje bit `PAGE_GUARD`), rozróżnienie legalnego zapisu `.data` (`EmulateOrSingleStepWrite`), naruszenia `.rdata` (`AccessViolation`) oraz zapisu SMC do `.text` (`SmcDetectedInvalidateAot` → automatyczne unieważnienie wpisu w `AotDiskCache`).

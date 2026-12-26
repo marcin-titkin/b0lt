@@ -12,6 +12,7 @@ add_library(b0lt_core STATIC
   src/pe/pe-parser.cpp
   src/decode/x86-64-decoder.cpp
   src/cache/aot-disk-cache.cpp
+  src/mem/shadow-page-tracker.cpp
   src/tso/stack-escape-analyzer.cpp
   src/tso/tso-elision-pass.cpp
   src/emit/aarch64-emitter.cpp
@@ -42,3 +43,7 @@ add_test(NAME aarch64_emitter_test COMMAND aarch64_emitter_test)
 add_executable(aot_disk_cache_test src/cache/aot-disk-cache.test.cpp)
 target_link_libraries(aot_disk_cache_test PRIVATE b0lt_core)
 add_test(NAME aot_disk_cache_test COMMAND aot_disk_cache_test)
+
+add_executable(shadow_page_tracker_test src/mem/shadow-page-tracker.test.cpp)
+target_link_libraries(shadow_page_tracker_test PRIVATE b0lt_core)
+add_test(NAME shadow_page_tracker_test COMMAND shadow_page_tracker_test)
