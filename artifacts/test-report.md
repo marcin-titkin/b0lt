@@ -1,0 +1,71 @@
+# Test & Benchmark Report — b0lt (Etap 0 & Etap 1 PoC)
+
+**Data:** 2026-12-26  
+**Urządzenie testowe:** `2406APNFAG` (MediaTek `mt6897` Dimensity 8300-Ultra, Android 16 API 36, Linux GKI 6.1.157, Cortex-A715 `cpu4`/`cpu5`, ARMv8.4+ `FEAT_LRCPC2` + `FEAT_LSE2`)  
+**Binarka testowa:** `/home/marcin/projekty/b0lt/build/b0lt_arm64_bench` (8 472 B, ELF64 AArch64, statyczna, wyrównana do 16 KB `-z max-page-size=16384`, bez roota)
+
+---
+
+## 1. Testy jednostkowe (Host C++20 / CTest)
+
+| Test | Wynik | Zweryfikowane niezmienniki |
+| :--- | :--- | :--- |
+| `tso_elision_pass_test` | **PASS** | 100% relaksacji dla lokalnego stosu + `.rdata`; zachowanie TSO dla uciekającego slotu stosu (`CallExternal`); zero relaksacji dla sterty/shared i atomików |
+| `aarch64_emitter_test` | **PASS** | Poprawna emisja `ldapur`/`stlur` (`FullTso`), `ldr`/`str` (`UnsafeNoTso`) i selektywnej mieszanki (`SafeRelaxedTso`) |
+
+---
+
+## 2. Statystyka analizy Safe TSO Elision (`b0lt-aot`)
+
+| Funkcja | Operacje pamięci | Relaksacja (stos) | Relaksacja (`.rdata`) | Zachowane TSO (shared) | Redukcja barier TSO |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `game_physics_hot_loop` | 17 | 14 | 2 | 1 | **94,1%** |
+| `mt_producer_publish` | 4 | 2 | 0 | 2 | **50,0%** |
+| `mt_consumer_check` | 2 | 0 | 0 | 2 | **0,0%** |
+
+---
+
+## 3. Pomiary na fizycznym sprzęcie ARM64 (Cortex-A715, `cpu4`, 50 mln iteracji)
+
+Benchmark porównuje dokładny kod wygenerowany przez `b0lt-aot` dla `game_physics_hot_loop` (najlepszy z 5 przebiegów po rozgrzewce 2 mln iteracji):
+
+| Tryb emisji | Czas wykonania | Checksum | Przyspieszenie vs `full_tso` | Odzyskana luka wydajności |
+| :--- | :---: | :---: | :---: | :---: |
+| `full_tso` (`ldapur`/`stlur` — LRCPC2) | **211,1 ms** | `15608741761882735760` | 1,00× (baseline) | 0% |
+| **`safe_relaxed_tso` (b0lt)** | **131,5 ms** | `15608741761882735760` | **1,60×** | **93%** |
+| `unsafe_no_tso` (`ldr`/`str` wszędzie) | **126,2 ms** | `15608741761882735760` | 1,67× | 100% (niebezpieczny) |
+
+### Stress-test wielowątkowy (`cpu4` → `cpu5`, 2 000 000 iteracji)
+- `safe_relaxed_tso`: **0 naruszeń spójności / 2 000 000 iteracji** ✅
+- `unsafe_no_tso`: 0 naruszeń w tym przebiegu (brak gwarancji spójności na słabym ARM64).
+
+---
+
+## 4. Decyzja bramki Go / No-Go (Task Contract Etap 1)
+
+| Kryterium kontraktu | Wymagane | Osiągnięte | Status |
+| :--- | :---: | :---: | :---: |
+| Redukcja barier TSO w gorącej pętli | ≥ 70% | **94,1%** | **GO** |
+| Odzyskana luka wydajności na fizycznym ARM64 | ≥ 60% | **93%** (1,60× speedup) | **GO** |
+| Naruszenia spójności w `safe_relaxed_tso` | 0 | **0** | **GO** |
+| Testy jednostkowe i czysta kompilacja C++20 | 100% / 0 warningów | **2/2 PASS / 0 warningów** | **GO** |
+
+**Werdykt: GO — teza badawcza potwierdzona sprzętowo na Dimensity 8300-Ultra.**
+
+---
+
+## 5. Etap 2 — Pełny potok PE32+ (`.exe` x86-64) → dekoder → Safe TSO Elision → ARM64
+
+- **Plik wejściowy:** `build/sample_game.exe` (`PE32+ executable (console) x86-64, for MS Windows, 2 sections: .text + .rdata`, 1 536 B)
+- **Dekodowanie x86-64:** 28 instrukcji (118 B), automatyczne rozpoznanie 2 odczytów RIP-relative z `.rdata` jako `LoadReadOnly64` oraz 13 dostępów lokalnych stosu (`93,8%` Safe TSO Elision; 1 zapis współdzielony `[rdi+0]` zachowany z TSO).
+- **Testy jednostkowe:** `ctest` **4/4 PASS** (`pe_parser_test`, `x86_64_decoder_test`, `tso_elision_pass_test`, `aarch64_emitter_test`).
+
+### Pomiary z telefonu (`Cortex-A715 cpu4`, 50 mln iteracji, kod podniesiony z `sample_game.exe`):
+
+| Tryb emisji (`pe_game_loop`) | Czas wykonania | Checksum | Przyspieszenie vs `full_tso` | Odzyskana luka TSO |
+| :--- | :---: | :---: | :---: | :---: |
+| `full_tso` (`ldapur`/`stlur`) | **153,2 ms** | `17526029336667830577` | 1,00× | 0% |
+| **`safe_relaxed_tso` (b0lt)** | **129,0 ms** | `17526029336667830577` | **1,18×** | **88%** |
+| `unsafe_no_tso` (`ldr`/`str`) | **125,9 ms** | `17526029336667830577` | 1,22× | 100% *(niebezpieczny)* |
+
+- **Stress-test wielowątkowy (`cpu4` → `cpu5`, 2 000 000 iteracji):** `safe_relaxed_tso` = **0 naruszeń spójności** ✅
